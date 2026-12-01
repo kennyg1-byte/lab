@@ -220,9 +220,13 @@ Note that the stages describe the images and results on the computer that update
 
 ## Changing the settings
 
-The counting settings are in the notebook's Settings box. They were chosen for **20x widefield images at
-0.227 micrometres per pixel**. If your images were taken differently (another objective, camera or stain), check the
-example image after step 1 before reviewing everything:
+The counting settings are in the notebook's Settings box under `SUBJECT_MODEL` and `COUNT_SETTINGS_BY_SUBJECT`.
+Two subject models are included:
+
+- **`rat_retina` (default):** tuned for **20x widefield rat retina images at 0.227 micrometres per pixel**.
+- **`pig_retina`:** placeholder profile for **pig retinas** (currently mirrors the `rat_retina` baseline until pig-specific parameters are calibrated).
+
+Set `SUBJECT_MODEL = "rat_retina"` or `"pig_retina"` in the Settings box, and edit the corresponding dictionary in `COUNT_SETTINGS_BY_SUBJECT` (and `SUBJECT_PRESETS` in `scripts/rbpms.py` if you also use the CLI) when tuning parameters for a new tissue type, objective, camera, or stain. Always check the example image after step 1 before reviewing everything:
 
 - **Most real cells are cyan (left out):** the brightness filter is too strict for these images. Lower `min_contrast`
   (for example to `1.05`), or set it to `1.0` to switch it off.
@@ -290,6 +294,7 @@ The notebook calls `scripts/rbpms.py`, which can also be run directly:
 ```bash
 python scripts/rbpms.py inspect                        # inspect input formats, sizes, and tile counts
 python scripts/rbpms.py count                          # step 1: normalize, tile, count, fold into auto_counts.csv
+python scripts/rbpms.py count --subject pig_retina     # use the pig retina preset (or rat_retina)
 python scripts/rbpms.py count --data /path/to/images --tile-px 2048 --min-contrast 1.0
 python scripts/rbpms.py tile --data /path/to/images    # write padded .tif tiles without counting
 python scripts/rbpms.py count --priority today        # only animals marked "today" in tracking/animals.csv

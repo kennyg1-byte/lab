@@ -34,19 +34,77 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 import tiling  # noqa: E402  (sibling module, not a package)
 
-# Settings tuned for 20x/0.4 widefield images at 0.227 um/px. See README, "Changing the settings".
-DEFAULT_SETTINGS = dict(
-    radius=60,          # Niblack local threshold radius (pixels)
-    sigma=8.0,          # Gaussian blur
-    min_diameter=35.0,  # smallest cell body (pixels), about 8 um
-    max_diameter=130.0, # largest cell body (pixels), about 30 um
-    min_contrast=1.15,  # a cell must be this many times brighter than the background; 1.0 = off
-    channel=1,          # channel with the RGC stain
-)
+# Settings per subject model.
+# rat_retina: tuned for 20x/0.4 widefield images at 0.227 um/px. See README, "Changing the settings".
+# pig_retina: placeholder preset matching rat_retina until pig-specific calibration is available.
+DEFAULT_SUBJECT = "rat_retina"
 BG_RADIUS_PX = 100      # rolling-ball radius of the brightness filter's background estimate
+SUBJECT_PRESETS = {
+    "rat_retina": {
+        "label": "Rat retina",
+        "description": "Tuned for rat retina 20x/0.4 widefield images at 0.227 um/px",
+        "settings": dict(
+            radius=60,          # Niblack local threshold radius (pixels)
+            sigma=8.0,          # Gaussian blur
+            min_diameter=35.0,  # smallest cell body (pixels), about 8 um
+            max_diameter=130.0, # largest cell body (pixels), about 30 um
+            min_contrast=1.15,  # a cell must be this many times brighter than the background; 1.0 = off
+            channel=1,          # channel with the RGC stain
+        ),
+    },
+    "pig_retina": {
+        "label": "Pig retina",
+        "description": "Placeholder preset for pig retinas (update once pig-specific values are calibrated)",
+        "settings": dict(
+            radius=60,          # Niblack local threshold radius (pixels)
+            sigma=8.0,          # Gaussian blur
+            min_diameter=35.0,  # smallest cell body (pixels)
+            max_diameter=130.0, # largest cell body (pixels)
+            min_contrast=1.15,  # a cell must be this many times brighter than the background; 1.0 = off
+            channel=1,          # channel with the RGC stain
+        ),
+    },
+}
+_SUBJECT_ALIASES = {
+    "rat": "rat_retina",
+    "rat_retina": "rat_retina",
+    "pig": "pig_retina",
+    "pig_retina": "pig_retina",
+}
+DEFAULT_SETTINGS = dict(SUBJECT_PRESETS[DEFAULT_SUBJECT]["settings"])
 DEFAULT_TILE_PX = 2048  # tile core size; 0 counts each image in one piece
 MAX_TILES_WARN = 25     # above this, step 2 means reviewing an unreasonable number of fields
 LOCK_STALE_HOURS = 12
+
+
+def normalize_subject(subject: str | None = None) -> str:
+    """Resolve a subject preset name or alias (e.g. 'rat retina', 'pig') to its canonical key."""
+    if subject is None or not str(subject).strip():
+        return DEFAULT_SUBJECT
+    norm = str(subject).strip().lower().replace("-", "_").replace(" ", "_")
+    key = _SUBJECT_ALIASES.get(norm, norm)
+    if key not in SUBJECT_PRESETS:
+        raise ValueError(
+            f"Unknown subject preset {subject!r}. Choose from: {', '.join(SUBJECT_PRESETS)}"
+        )
+    return key
+
+
+def subject_label(subject: str | None = None) -> str:
+    """Human-readable label for a subject preset."""
+    return SUBJECT_PRESETS[normalize_subject(subject)]["label"]
+
+
+def resolve_settings(subject: str | None = None, settings: dict | None = None, **overrides) -> dict:
+    """Return counting settings for `subject`, optionally overriding individual parameters."""
+    key = normalize_subject(subject)
+    resolved = dict(SUBJECT_PRESETS[key]["settings"])
+    for source in (settings, overrides):
+        if source:
+            for k, v in source.items():
+                if v is not None:
+                    resolved[k] = v
+    return resolved
 
 
 # ---------------------------------------------------------------- finding Fiji
@@ -203,10 +261,11 @@ def listed_animals(priority: str | None = None) -> list[str]:
                 if r.get("animal", "").strip() and (priority is None or r.get("priority", "").strip() == priority)]
 
 
-def derived_margin(settings: dict | None = None) -> int:
+def derived_margin(settings: dict | None = None, subject: str | None = DEFAULT_SUBJECT) -> int:
     """Padding a tile needs so that a cell is segmented exactly as it would be untiled."""
-    s = {**DEFAULT_SETTINGS, **(settings or {})}
-    return tiling.derive_margin_px(s["max_diameter"], s["radius"], s["sigma"], BG_RADIUS_PX)
+    s = resolve_settings(subject, settings)
+    return tiling.derive_margin_px(s["max_diameter"], s["radius"], s["sigma"],
+                                   s.get("bg_radius", BG_RADIUS_PX))
 
 
 def _dirs(data, output):
@@ -222,7 +281,7 @@ def _args(data, output, s, *, mode, overwrite=False, animals=None) -> dict:
                 channel=int(s["channel"]), localThresholdRadius=int(s["radius"]),
                 gaussianSigma=float(s["sigma"]), minDiameterPx=float(s["min_diameter"]),
                 maxDiameterPx=float(s["max_diameter"]), minContrast=float(s["min_contrast"]),
-                bgRadiusPx=BG_RADIUS_PX, overwrite=bool(overwrite),
+                bgRadiusPx=int(s.get("bg_radius", BG_RADIUS_PX)), overwrite=bool(overwrite),
                 onlyAnimals=";".join(str(a) for a in animals) if animals else "")
 
 
@@ -247,11 +306,11 @@ def _tiles_per_image(images, tile_px, margin) -> dict:
 
 
 def inspect(data=REPO / "data", output=REPO / "output", fiji_dir=None, tile_px=DEFAULT_TILE_PX,
-            margin_px=None, animals=None, memory=None, **settings):
+            margin_px=None, animals=None, memory=None, subject=DEFAULT_SUBJECT, **settings):
     """Look at the images without counting: size, channels, Z, pixel size, and how many tiles each
     would need. Writes `output/counts/images.csv` and returns it as a DataFrame."""
     import pandas as pd
-    s = {**DEFAULT_SETTINGS, **settings}
+    s = resolve_settings(subject, **settings)
     data, output = _dirs(data, output)
     images = _survey(data, output, s, fiji_dir, animals, memory)
     margin = int(margin_px if margin_px is not None else derived_margin(s))
@@ -270,17 +329,19 @@ def inspect(data=REPO / "data", output=REPO / "output", fiji_dir=None, tile_px=D
               "unless you really want that.")
     if len(df):
         print(f"{len(df)} image series, {int(df['tiles'].sum())} tiles at tile_px={tile_px}, "
-              f"margin {margin} px")
+              f"margin {margin} px ({subject_label(subject)})")
     return df
 
 
 def count(data=REPO / "data", output=REPO / "output", fiji_dir=None, overwrite=False, animals=None,
           tile_px=DEFAULT_TILE_PX, margin_px=None, skip_empty_tiles=False,
-          min_tissue_fraction=0.05, keep_normalized=True, memory=None, **settings) -> int:
+          min_tissue_fraction=0.05, keep_normalized=True, memory=None,
+          subject=DEFAULT_SUBJECT, **settings) -> int:
     """Step 1: count the images under `data`. Tiles already counted are skipped, so an interrupted
     run picks up where it stopped.
     animals: None counts every retina; a list such as ["1001", "1002"] counts only those animals."""
-    s = {**DEFAULT_SETTINGS, **settings}
+    subject_key = normalize_subject(subject)
+    s = resolve_settings(subject_key, **settings)
     if animals is not None and not animals:
         print("No animals selected, so nothing to count. Check ONLY_ANIMALS in the settings.")
         return 0
@@ -292,7 +353,8 @@ def count(data=REPO / "data", output=REPO / "output", fiji_dir=None, overwrite=F
             if img.problem:
                 print(f"Skipping {img.sample}/{img.image}: {img.problem}")
         margin = int(margin_px if margin_px is not None else derived_margin(s))
-        plan = tiling.plan_run(images, tile_px, margin, settings=s, overwrite=overwrite,
+        plan_settings = {**s, "subject": subject_key}
+        plan = tiling.plan_run(images, tile_px, margin, settings=plan_settings, overwrite=overwrite,
                                done=tiling.done_tile_keys(counts_dir / "tiles.csv"),
                                skip_empty_tiles=skip_empty_tiles,
                                tissue_fraction=min_tissue_fraction,
@@ -302,7 +364,7 @@ def count(data=REPO / "data", output=REPO / "output", fiji_dir=None, overwrite=F
         code = 0
         if plan.todo_tiles:
             print(f"Counting {len(plan.todo_tiles)} tiles over {len(plan.images)} images "
-                  f"(tile {tile_px} px, margin {margin} px)")
+                  f"({subject_label(subject_key)}; tile {tile_px} px, margin {margin} px)")
             code = run_fiji_script(SCRIPTS / "count_rgc.groovy",
                                    _args(data, output, s, mode="run", overwrite=overwrite,
                                          animals=animals), fiji_dir, memory=memory or "4g")
@@ -321,17 +383,18 @@ def count(data=REPO / "data", output=REPO / "output", fiji_dir=None, overwrite=F
 
 
 def tile(data=REPO / "data", output=REPO / "output", fiji_dir=None, tile_px=DEFAULT_TILE_PX,
-         margin_px=None, animals=None, memory=None, **settings):
+         margin_px=None, animals=None, memory=None, subject=DEFAULT_SUBJECT, **settings):
     """Write the padded tiles to `output/tiles/<sample>/<image>/<tile>.tif` without counting
     anything, for looking at them or for feeding another tool. Returns the tile table."""
     import pandas as pd
-    s = {**DEFAULT_SETTINGS, **settings}
+    subject_key = normalize_subject(subject)
+    s = resolve_settings(subject_key, **settings)
     data, output = _dirs(data, output)
     with run_lock(output):
         images = _survey(data, output, s, fiji_dir, animals, memory)
         margin = int(margin_px if margin_px is not None else derived_margin(s))
-        plan = tiling.plan_run(images, tile_px, margin, settings=s, count_tiles=False,
-                               materialize_tiles=True)
+        plan = tiling.plan_run(images, tile_px, margin, settings={**s, "subject": subject_key},
+                               count_tiles=False, materialize_tiles=True)
         tiling.write_plan(output / "counts" / "plan.json", plan)
         if not plan.tiles:
             print(f"No readable images in {data}.")
@@ -614,8 +677,11 @@ def _add_common(p, with_settings=True):
                    help="padding around each tile; derived from the settings when not given")
     p.add_argument("--memory", default=None, help="Java heap for Fiji, e.g. 8g")
     if with_settings:
+        p.add_argument("--subject", default=DEFAULT_SUBJECT,
+                       help=f"counting preset ({', '.join(SUBJECT_PRESETS)}; default: {DEFAULT_SUBJECT})")
         for k, v in DEFAULT_SETTINGS.items():
-            p.add_argument("--" + k.replace("_", "-"), type=type(v), default=v)
+            p.add_argument("--" + k.replace("_", "-"), type=type(v), default=None,
+                           help=f"override preset {k} (rat_retina default: {v})")
 
 
 def _chosen_animals(a):
@@ -623,7 +689,7 @@ def _chosen_animals(a):
             else listed_animals(a.priority) if a.priority else None)
 
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("count", help="step 1: automated count")
@@ -647,15 +713,16 @@ def main():
     lg.add_argument("--data", default=str(REPO / "data"))
     lg.add_argument("--output", default=str(REPO / "output"))
     lg.add_argument("--eyes", default=None, help='only these eyes, e.g. "L"')
-    a = ap.parse_args()
+    a = ap.parse_args(argv)
 
     if a.cmd == "log":
         update_log(a.data, a.output, eyes=a.eyes)
         print((TRACKING / "STATUS.md").read_text(encoding="utf-8"))
     if a.cmd in ("count", "inspect", "tile"):
-        settings = {k: getattr(a, k) for k in DEFAULT_SETTINGS}
+        subject_key = normalize_subject(a.subject)
+        settings = resolve_settings(subject_key, **{k: getattr(a, k) for k in DEFAULT_SETTINGS})
         common = dict(fiji_dir=a.fiji, animals=_chosen_animals(a), tile_px=a.tile_px,
-                      margin_px=a.margin_px, memory=a.memory, **settings)
+                      margin_px=a.margin_px, memory=a.memory, subject=subject_key, **settings)
         if a.cmd == "count":
             code = count(a.data, a.output, overwrite=a.overwrite,
                          skip_empty_tiles=a.skip_empty_tiles,
