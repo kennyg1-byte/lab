@@ -237,6 +237,15 @@ Set `SUBJECT_MODEL = "rat_retina"` or `"pig_retina"` in the Settings box, and ed
 To count images again with new settings, choose a new `OUTPUT_FOLDER` (or delete the `output` folder) and run step 1 again.
 Counting again after reviewing means the review has to be done again, so settle the settings first.
 
+### Calibrating settings with paired trial images (optional)
+
+If you have a small set of raw trial images and manually counted counterparts for those same images, you can automatically tune `COUNT_SETTINGS` before counting new unreviewed images:
+
+1. Put the raw trial images in a folder (e.g. `trial_images/`) and their manually counted counterparts in another folder (e.g. `trial_manual/`). By default, the pipeline reads Fiji/ImageJ annotated `.tif`/`.tiff` files (`PointRoi` / Overlay ROIs), `.roi`/`.zip` ROI files, or `.csv` tables, and automatically pairs files sharing a base name (stripping suffixes such as `_manual`, `_counted`, `_reviewed`).
+2. In the notebook's Settings box, set `TRIAL_IMAGES_FOLDER` and `TRIAL_MANUAL_FOLDER`, then run the **Calibrate settings from trial images** boxes to inspect the matched pairs and search for the best `COUNT_SETTINGS`.
+3. The tuned parameters are saved to `output/calibration/calibrated_settings.json` (with per-image diagnostics in `output/calibration/calibration_per_image.csv`). Set `USE_CALIBRATED_SETTINGS = True` in Settings (or pass `--use-calibrated` on the CLI) to reuse them on future unreviewed batches.
+4. To add support for another manual annotation format later, register a new extractor via `calibrate.register_manual_extractor(name, fn)` in `scripts/calibrate.py`.
+
 ---
 
 ## Something went wrong?
@@ -295,6 +304,8 @@ The notebook calls `scripts/rbpms.py`, which can also be run directly:
 python scripts/rbpms.py inspect                        # inspect input formats, sizes, and tile counts
 python scripts/rbpms.py count                          # step 1: normalize, tile, count, fold into auto_counts.csv
 python scripts/rbpms.py count --subject pig_retina     # use the pig retina preset (or rat_retina)
+python scripts/rbpms.py calibrate --trial-data trial_images --manual-data trial_manual
+python scripts/rbpms.py count --use-calibrated         # apply saved output/calibration/calibrated_settings.json
 python scripts/rbpms.py count --data /path/to/images --tile-px 2048 --min-contrast 1.0
 python scripts/rbpms.py tile --data /path/to/images    # write padded .tif tiles without counting
 python scripts/rbpms.py count --priority today        # only animals marked "today" in tracking/animals.csv

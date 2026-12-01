@@ -305,12 +305,20 @@ def _tiles_per_image(images, tile_px, margin) -> dict:
             for img in images}
 
 
+def _resolve_run_settings(subject, output, use_calibrated: bool, **overrides) -> tuple[str, dict]:
+    subject_key = normalize_subject(subject)
+    base = load_calibrated_settings(output) if use_calibrated else None
+    merged = resolve_settings(subject_key, base, **overrides)
+    return subject_key, merged
+
+
 def inspect(data=REPO / "data", output=REPO / "output", fiji_dir=None, tile_px=DEFAULT_TILE_PX,
-            margin_px=None, animals=None, memory=None, subject=DEFAULT_SUBJECT, **settings):
+            margin_px=None, animals=None, memory=None, subject=DEFAULT_SUBJECT,
+            use_calibrated: bool = False, **settings):
     """Look at the images without counting: size, channels, Z, pixel size, and how many tiles each
     would need. Writes `output/counts/images.csv` and returns it as a DataFrame."""
     import pandas as pd
-    s = resolve_settings(subject, **settings)
+    subject_key, s = _resolve_run_settings(subject, output, use_calibrated, **settings)
     data, output = _dirs(data, output)
     images = _survey(data, output, s, fiji_dir, animals, memory)
     margin = int(margin_px if margin_px is not None else derived_margin(s))
@@ -328,20 +336,20 @@ def inspect(data=REPO / "data", output=REPO / "output", fiji_dir=None, tile_px=D
               f"reviewing {worst} fields for that image alone. Raise tile_px (or review per animal) "
               "unless you really want that.")
     if len(df):
+        tag = f"{subject_label(subject_key)}, calibrated" if use_calibrated else subject_label(subject_key)
         print(f"{len(df)} image series, {int(df['tiles'].sum())} tiles at tile_px={tile_px}, "
-              f"margin {margin} px ({subject_label(subject)})")
+              f"margin {margin} px ({tag})")
     return df
 
 
 def count(data=REPO / "data", output=REPO / "output", fiji_dir=None, overwrite=False, animals=None,
           tile_px=DEFAULT_TILE_PX, margin_px=None, skip_empty_tiles=False,
           min_tissue_fraction=0.05, keep_normalized=True, memory=None,
-          subject=DEFAULT_SUBJECT, **settings) -> int:
+          subject=DEFAULT_SUBJECT, use_calibrated: bool = False, **settings) -> int:
     """Step 1: count the images under `data`. Tiles already counted are skipped, so an interrupted
     run picks up where it stopped.
     animals: None counts every retina; a list such as ["1001", "1002"] counts only those animals."""
-    subject_key = normalize_subject(subject)
-    s = resolve_settings(subject_key, **settings)
+    subject_key, s = _resolve_run_settings(subject, output, use_calibrated, **settings)
     if animals is not None and not animals:
         print("No animals selected, so nothing to count. Check ONLY_ANIMALS in the settings.")
         return 0
@@ -408,6 +416,24 @@ def tile(data=REPO / "data", output=REPO / "output", fiji_dir=None, tile_px=DEFA
             for t in plan.tiles]
     print(f"{len(rows)} tiles in {output / 'tiles'}")
     return pd.DataFrame(rows).drop(columns=["todo"])
+
+
+def load_calibrated_settings(output=REPO / "output") -> dict:
+    """Load tuned settings from `<output>/calibration/calibrated_settings.json`."""
+    import calibrate as _cal
+    return _cal.load_calibrated_settings(output)
+
+
+def preview_trial_matches(trial_dir, manual_dir, output=REPO / "output", **kwargs):
+    """Auto-match trial images in `trial_dir` against manual references in `manual_dir`."""
+    import calibrate as _cal
+    return _cal.preview_trial_matches(trial_dir, manual_dir, output=output, **kwargs)
+
+
+def calibrate(trial_dir, manual_dir, output=REPO / "output", fiji_dir=None, **kwargs) -> dict:
+    """Tune counting settings on paired trial images and manually counted counterparts."""
+    import calibrate as _cal
+    return _cal.calibrate(trial_dir, manual_dir, output=output, fiji_dir=fiji_dir, **kwargs)
 
 
 def install_review_tool(fiji_dir=None) -> Path:
@@ -679,6 +705,8 @@ def _add_common(p, with_settings=True):
     if with_settings:
         p.add_argument("--subject", default=DEFAULT_SUBJECT,
                        help=f"counting preset ({', '.join(SUBJECT_PRESETS)}; default: {DEFAULT_SUBJECT})")
+        p.add_argument("--use-calibrated", action="store_true",
+                       help="load tuned settings from <output>/calibration/calibrated_settings.json")
         for k, v in DEFAULT_SETTINGS.items():
             p.add_argument("--" + k.replace("_", "-"), type=type(v), default=None,
                            help=f"override preset {k} (rat_retina default: {v})")
@@ -705,6 +733,15 @@ def main(argv=None):
     _add_common(i)
     t = sub.add_parser("tile", help="write the padded tiles without counting")
     _add_common(t)
+    cal = sub.add_parser("calibrate", help="tune counting settings using paired trial images and manual counts")
+    cal.add_argument("--trial-data", required=True, help="folder of raw/unreviewed trial images")
+    cal.add_argument("--manual-data", required=True, help="folder or CSV of manually counted counterparts")
+    cal.add_argument("--manual-format", default="auto", help="manual extractor format (auto, fiji, csv)")
+    cal.add_argument("--output", default=str(REPO / "output"))
+    cal.add_argument("--fiji", default=None)
+    cal.add_argument("--subject", default=DEFAULT_SUBJECT)
+    cal.add_argument("--tile-px", type=int, default=DEFAULT_TILE_PX)
+    cal.add_argument("--memory", default=None)
     ir = sub.add_parser("install-review-tool", help="add Plugins > RGC > Review Counts to Fiji")
     ir.add_argument("--fiji", default=None)
     s = sub.add_parser("status", help="step 2: review progress")
@@ -718,11 +755,21 @@ def main(argv=None):
     if a.cmd == "log":
         update_log(a.data, a.output, eyes=a.eyes)
         print((TRACKING / "STATUS.md").read_text(encoding="utf-8"))
+    if a.cmd == "calibrate":
+        res = calibrate(a.trial_data, a.manual_data, output=a.output, fiji_dir=a.fiji,
+                        subject=a.subject, tile_px=a.tile_px, manual_format=a.manual_format,
+                        memory=a.memory)
+        print(res["per_image_df"].to_string(index=False))
+        return
     if a.cmd in ("count", "inspect", "tile"):
         subject_key = normalize_subject(a.subject)
-        settings = resolve_settings(subject_key, **{k: getattr(a, k) for k in DEFAULT_SETTINGS})
+        overrides = {k: getattr(a, k) for k in DEFAULT_SETTINGS if getattr(a, k) is not None}
+        use_cal = getattr(a, "use_calibrated", False) if a.cmd in ("count", "inspect") else False
+        _, settings = _resolve_run_settings(subject_key, a.output, use_cal, **overrides)
         common = dict(fiji_dir=a.fiji, animals=_chosen_animals(a), tile_px=a.tile_px,
                       margin_px=a.margin_px, memory=a.memory, subject=subject_key, **settings)
+        if a.cmd in ("count", "inspect"):
+            common["use_calibrated"] = use_cal
         if a.cmd == "count":
             code = count(a.data, a.output, overwrite=a.overwrite,
                          skip_empty_tiles=a.skip_empty_tiles,
